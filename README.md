@@ -1,8 +1,8 @@
-# picoprobe++
+# picoPROBE++
 
 ### A debugger firmware for RP2040 and RP2350 based CMSIS-DAP v2 debug probes.
 
-picoprobe++ is a CMSIS DAP v2.0 compatible debugger firmware written in C++.
+picoPROBE++ is a CMSIS DAP v2.0 compatible debugger firmware written in C++.
 It has most of the features and at least the performance of the original
 Raspberry Pi [debugprobe](https://github.com/raspberrypi/debugprobe) software,
 so it can be used as a replacement if needed. picoprobe++ is not using the
