@@ -2,15 +2,15 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andreas Terstegge
 //
-// This file is part of picoprobe++
+// This file is part of picoPROBE++
 // A CMSIS-DAP v2 firmware for RP2040/RP2350 based debug probes
 ///////////////////////////////////////////////////////////////
 //
 #ifndef VERSION_H
 #define VERSION_H
 
-#define VERSION_MAJOR 1
-#define VERSION_MINOR 4
+#define VERSION_MAJOR 2
+#define VERSION_MINOR 0
 #define VERSION_PATCH 0
 
 #define VERSION_TO_STR(major, minor, patch) #major "." #minor "." #patch
