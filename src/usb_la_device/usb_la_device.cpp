@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andreas Terstegge
 //
-// This file is part of picoprobe++
-// A CMSIS-DAP v2 firmware for RP2040/RP2350 based debug probes
+// This file is part of picoPULSE++
+// A logic analyzer firmware for RP2040/RP2350 based boards
 ///////////////////////////////////////////////////////////////
-//
+
 #include "usb_la_device.h"
 #include "usb_log.h"
 #include <cstring>
@@ -19,7 +19,11 @@ using enum direction_t;
 
 usb_la_device::usb_la_device(usb_device_controller & controller,
                              usb_configuration & configuration)
-: task("LOGIC ANALYZER"), _configuration(configuration)
+    : task("USB LA Device")
+    , interface_association(_assoc)
+    , interface_control(_if_ctrl)
+    , interface_data(_if_data)
+    , _configuration(configuration)
 {
     TUPP_LOG(LOG_DEBUG, "usb_la_device() @%x", this);
     // Set up the CDC-ACM descriptor tree
@@ -63,9 +67,10 @@ usb_la_device::usb_la_device(usb_device_controller & controller,
     // OUT-handler: Copy incoming data to the RX FIFO and trigger a new transfer
     _ep_data_out->data_handler = [&](const uint8_t *buf, const uint16_t len) {
         for (int i = 0; i < len; ++i) {
-            _rx_fifo.put(buf[i]);
+            if (_rx_fifo.put(buf[i])) {
+                _rx_sem.signal();
+            }
         }
-        resume(); // Wake up task
         _ep_data_out->start_transfer(_buffer_out, _ep_data_out->descriptor.wMaxPacketSize);
     };
 
@@ -97,28 +102,27 @@ usb_la_device::usb_la_device(usb_device_controller & controller,
 }
 
 char usb_la_device::getc() {
-    TUPP_LOG(LOG_DEBUG, "usb_la_getc()");
+    TUPP_LOG(LOG_DEBUG, "getc()");
     uint8_t c = 0;
-    while (!_rx_fifo.get(c)) {
-        yield();
-    }
+    _rx_sem.wait();
+    _rx_fifo.get(c);
     return static_cast<char>(c);
 }
 
-uint16_t usb_la_device::available() {
+uint16_t usb_la_device::available() const {
     TUPP_LOG(LOG_DEBUG, "available()");
     return _rx_fifo.available_get();
 }
 
 void usb_la_device::write_response(const char * str) const {
-    TUPP_LOG(LOG_DEBUG, "write_response(%s)", str);
+    TUPP_LOG(LOG_DEBUG, "write_response(\"%s\")", str);
     if (!str || *str == 0) return;
     while (_ep_data_in->is_active()) yield();
     _ep_data_in->start_transfer((uint8_t *)str, strlen(str));
 }
 
 void usb_la_device::write_response(const char c) const {
-    TUPP_LOG(LOG_DEBUG, "write_response(%c)", c);
+    TUPP_LOG(LOG_DEBUG, "write_response('%c')", c);
     static char buf[2];
     buf[0] = c;
     buf[1] = 0;
@@ -129,36 +133,24 @@ bool usb_la_device::queue_block(uint8_t* data, const size_t len) {
     TUPP_LOG(LOG_DEBUG, "queue_block()", this);
     const la_block_t block = {data, len};
     const bool success = _transmit_queue.put(block);
-    if (success) resume();
+    if (success) {
+        _tx_sem.signal();
+    }
     return success;
 }
 
 [[noreturn]] void usb_la_device::run() {
     la_block_t current_block;
     while (true) {
-        // Prevent this task from being suspended too early.
-        // When a new request arrives within 100 ms, the task
-        // stays in the READY state, and we do not waste time
-        // in other tasks.
-        const uint64_t until = millis() + 100;
-        while (millis() < until) {
-            if (_transmit_queue.available_get()) break;
-        }
+        // Sleep until a sample block is queued
+        _tx_sem.wait();
 
-        // Resume the task if there is nothing to do...
-        if (!_transmit_queue.available_get()) {
-            suspend();
-            yield();
-        }
-
-        // Check for new bulk transmits to the host
-        if (_transmit_queue.available_get()) {
-            // Only start transfer if IN endpoint is not active
-            if (!_ep_data_in->is_active()) {
-                // Get the block from the FIFO and transmit data via USB
-                _transmit_queue.get(current_block);
-                _ep_data_in->start_transfer(current_block.data, current_block.len);
+        if (_transmit_queue.get(current_block)) {
+            // Wait until previous USB transfer has finished
+            while (_ep_data_in->is_active()) {
+                yield();
             }
+            _ep_data_in->start_transfer(current_block.data, current_block.len);
         }
     }
 }

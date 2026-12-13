@@ -2,18 +2,24 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andreas Terstegge
 //
-// This file is part of picoprobe++
-// A CMSIS-DAP v2 firmware for RP2040/RP2350 based debug probes
+// This file is part of picoPULSE++
+// A logic analyzer firmware for RP2040/RP2350 based boards
 ///////////////////////////////////////////////////////////////
-//
-// This class implements the USB interface for the logic analyzer.
-// It implements a specific CDC ACM Device, which provides special
-// methods for transferring bigger blocks of data (the samples) as
-// well as methods to send/receive ASCII characters for the control
-// protocol.
-//
+
+/// @file usb_la_device.h
+/// @brief USB interface for logic analyzer
+///
+/// This class implements the USB interface for the logic analyzer.
+/// It implements a specific CDC ACM Device, which provides special
+/// methods for transferring bigger blocks of data (the samples) as
+/// well as methods to send/receive ASCII characters for the control
+/// protocol.
+
 #ifndef USB_LA_DEVICE_H
 #define USB_LA_DEVICE_H
+
+#include "semaphore.h"
+#include "task.h"
 
 #include "usb_cdc_structs.h"
 #include "usb_configuration.h"
@@ -25,62 +31,52 @@
 #include "usb_fd_acm.h"
 #include "usb_fd_union.h"
 #include "usb_fifo.h"
-#include "task.h"
 
 class usb_la_device final : public task {
 public:
     usb_la_device(usb_device_controller & controller,
                   usb_configuration & configuration);
 
-    /**
-     * @brief Get a single ASCII character from the host.
-     * The method will block until a character is received.
-     * @return The ASCII received character
-     */
+    /// @brief Get a single ASCII character from the host.
+    /// The method will block until a character is received.
+    /// @return The received ASCII character
     char getc();
 
-    /**
-     * @brief Return the number of available chrarters to
-     * be received. Use getc() to actually get those.
-     * @return Number of available characters.
-     */
-    uint16_t available();
+    /// @brief Return the number of available chrarters to
+    /// be received. Use getc() to actually get those.
+    /// @return Number of available characters.
+    uint16_t available() const;
 
-    /**
-     * @brief Write a character string to the host.
-     * @param str The string to be sent. Strings with
-     * length 0 as well as nullptr will be ignored.
-     */
+    /// @brief Write a character string to the host.
+    /// @param str The string to be sent. Strings with
+    /// length 0 as well as nullptr will be ignored.
     void write_response(const char *str) const;
 
-    /**
-     * @brief Write a single character to the host
-     * @param c The character to write.
-     */
+    /// @brief Write a single character to the host
+    /// @param c The character to write.
     void write_response(char c) const;
 
-    /**
-     * @brief Queue a block of data to be sent to the host.
-     * The data array is not copied - only the pointer to
-     * the data and the length are stored in a small FIFO.
-     * @param data Pointer to the byte array to be sent.
-     * @param len The length of the data array
-     * @return false if method didn't succeed, true otherwise.
-     */
+    /// @brief Queue a block of data to be sent to the host.
+    /// The data array is not copied - only the pointer to
+    /// the data and the length are stored in a small FIFO.
+    /// @param data Pointer to the byte array to be sent.
+    /// @param len The length of the data array
+    /// @return false if method didn't succeed, true otherwise.
     bool queue_block(uint8_t* data, size_t len);
 
-    /**
-     * @brief Check if the sending process via USB is still busy
-     * @return true if tx is busy, false if tx idle
-     */
-    bool is_tx_busy() {
+    /// @brief Check if the sending process via USB is still busy
+    /// @return true if tx is busy, false if tx idle
+    bool is_tx_busy() const {
         return (_transmit_queue.available_get() != 0)
                 || (_ep_data_in->is_active());
     }
 
-    /**
-     * @brief The task code
-     */
+    /// @brief Read-only versions of USB descriptors
+    const usb_interface_association &   interface_association;
+    const usb_interface &   interface_control;
+    const usb_interface &   interface_data;
+
+    /// @brief The task code
     [[noreturn]] void run() override;
 
 private:
@@ -118,6 +114,10 @@ private:
     // Queue for send requests. Only pointers to
     // the data are stored, no copying of data!
     fifo<la_block_t, 4> _transmit_queue;
+
+    // Semaphores for synchronizing RX/TX activities
+    semaphore _rx_sem {0};
+    semaphore _tx_sem {0};
 };
 
 #endif // USB_LA_DEVICE_H

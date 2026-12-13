@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andreas Terstegge
 //
-// This file is part of picoprobe++
-// A CMSIS-DAP v2 firmware for RP2040/RP2350 based debug probes
+// This file is part of picoPULSE++
+// A logic analyzer firmware for RP2040/RP2350 based boards
 ///////////////////////////////////////////////////////////////
-//
+
 #include "trigger.h"
 #include "RP2040.h"
 
@@ -22,13 +22,13 @@ bool trigger::set(const trigger_type t, const uint8_t gpio) {
         // register would also be possible, but we can only check
         // 8 consecutive GPIOs with a single INTR register.
         case LEVEL_LOW: {
-            _reg = reinterpret_cast<uint32_t *>(&SIO.GPIO_IN);
+            _reg = (uint32_t *)&SIO.GPIO_IN;
             _mask  |=   1 << gpio;
             _value &= ~(1 << gpio);
             break;
         }
         case LEVEL_HIGH: {
-            _reg = reinterpret_cast<uint32_t *>(&SIO.GPIO_IN);
+            _reg = (uint32_t *)&SIO.GPIO_IN;
             _mask  |= 1 << gpio;
             _value |= 1 << gpio;
             break;
@@ -37,8 +37,8 @@ bool trigger::set(const trigger_type t, const uint8_t gpio) {
         case FALLING:
         case RISING:
         case EDGE: {
-            _reg   = reinterpret_cast<uint32_t *>(&IO_BANK0.INTR0 + (gpio >> 3));
-            _mask  = static_cast<uint32_t>(t) << ((gpio & 0x7) * 4);
+            _reg   = (uint32_t *)(&IO_BANK0.INTR0 + (gpio >> 3));
+            _mask  = (uint32_t)t << ((gpio & 0x7) * 4);
             break;
         }
         case NONE: {
