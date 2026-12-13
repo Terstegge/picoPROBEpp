@@ -1,7 +1,7 @@
-target_sources(picoprobe++ PRIVATE
+target_sources(picoPROBE++ PRIVATE
         usb_uart_device.cpp
 )
 
-target_include_directories(picoprobe++
+target_include_directories(picoPROBE++
         PRIVATE .
 )
