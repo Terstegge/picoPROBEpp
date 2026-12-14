@@ -2,21 +2,25 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andreas Terstegge
 //
-// This file is part of picoprobe++
-// A CMSIS-DAP v2 firmware for RP2040/RP2350 based debug probes
+// This file is part of picoPULSE++
+// A logic analyzer firmware for RP2040/RP2350 based boards
 ///////////////////////////////////////////////////////////////
-/**
- * @file LA_protocol.cpp
- * @brief Implementation of the sigrok/PulseView Logic Analyzer command protocol.
- */
+
+/// @file LA_protocol.cpp
+/// @brief Command parser and state machine for the
+///        sigrok/PulseView Logic Analyzer protocol.
+
 #include "LA_protocol.h"
 #include "usb_log.h"
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
 
-LA_protocol::LA_protocol(usb_la_device & usb) : task("LA PROTOCOL"), _usb(usb) {
-    // Forward prepared RLE or mixed-signal sample blocks from Core 1 to the USB TX queue
+LA_protocol::LA_protocol(usb_la_device & usb)
+    : task("LA Protocol")
+    , _usb(usb) {
+    // Forward prepared RLE or mixed-signal sample
+    // blocks from Core 1 to the USB TX queue
     _capture.data_handler = [&](uint8_t * data, const size_t len) {
         _usb.queue_block(data, len);
         _total_bytes_sent += len;
@@ -29,7 +33,8 @@ LA_protocol::LA_protocol(usb_la_device & usb) : task("LA PROTOCOL"), _usb(usb) {
         char   c {0};
         bool   cmd_received {false};
 
-        // Read a new command line (terminated by \r or \n, except single-char '*' and '+')
+        // Read a new command line (terminated by \r or \n, except
+        // single-char '*' and '+', which are processed immediately)
         do {
             c = _usb.getc();
             switch (c) {
@@ -54,13 +59,13 @@ LA_protocol::LA_protocol(usb_la_device & usb) : task("LA PROTOCOL"), _usb(usb) {
             }
         } while (!cmd_received || cmd_index == 0);
 
-        // Set default acknowledgement response
-        strcpy(_resp_str.data(), "*");
+        // Set the default acknowledgement response (terminated with \n)
+        strcpy(_resp_str.data(), "*\n");
         bool send_response = true;
 
-        // Dispatch command in _cmd_str
+        // Process the command in _cmd_str
         switch (_cmd_str[0]) {
-            // *: Reset device state
+            // *: Reset device state (no response)
             case '*': {
                 TUPP_LOG(LOG_INFO, "Received * -> Reset");
                 send_response = false;
@@ -69,7 +74,7 @@ LA_protocol::LA_protocol(usb_la_device & usb) : task("LA PROTOCOL"), _usb(usb) {
                 break;
             }
 
-            // +: Abort active acquisition
+            // +: Abort active acquisition (no response)
             case '+': {
                 TUPP_LOG(LOG_INFO, "Received + -> Abort");
                 send_response = false;
@@ -79,204 +84,283 @@ LA_protocol::LA_protocol(usb_la_device & usb) : task("LA PROTOCOL"), _usb(usb) {
             }
 
             // i: Report device identification and capabilities
-            // Reply format: SRPICO,AxxyDzz,vv
-            //   xx : Number of analog channels
-            //   y  : Bytes per analog sample (2 = 12-bit encoded as two 7-bit bytes)
-            //   zz : Number of digital channels
-            //   vv : Protocol version (02)
+            // Reply format: picoPULSE++,A<a>,B<b>,D<d>,V<v>\n
+            //  a : Number of analog channels
+            //  b : Bytes per analog sample (2 = 12-bit encoded as two 7-bit bytes)
+            //  d : Number of digital channels
+            //  v : Protocol version (1)
             case 'i': {
-                sprintf(_resp_str.data(), "SRPICO,A%02d2D%02d,02",
-                        LA_A_CHANNEL_COUNT, LA_D_CHANNEL_COUNT);
-                TUPP_LOG(LOG_INFO, "ID: %s", _resp_str.data());
+                snprintf(_resp_str.data(), _resp_str.size(),
+                         "picoPULSE++,A%d,B%d,D%d,V%d\n",
+                         LA_A_CHANNEL_COUNT, 2, LA_D_CHANNEL_COUNT, 1);
+                break;
+            }
+
+            // v: Report device metadata
+            // Reply format: <vendor>,<model>,<version>,<serial_num>\n
+            case 'v': {
+                snprintf(_resp_str.data(), _resp_str.size(),
+                         "%s,%s,%s,%s\n",
+                         "FH Aachen", "picoPULSE++ (RP2040)", "0.1", _serial);
                 break;
             }
 
             // n: Report channel name
-            // Format: n<A/D>xx -> Reply: A<gpio> or D<gpio>
+            // Format: n<A|D>,<ch>\n -> Reply: A<gpio>\n or D<gpio>\n
             case 'n': {
-                char     type    = _cmd_str[1];
-                uint16_t channel = atoi(_cmd_str.data() + 2);
-                if (type == 'A') {
-                    sprintf(_resp_str.data(), "A%d", channel + LA_A_CHANNEL_START);
-                } else if (type == 'D') {
-                    sprintf(_resp_str.data(), "D%d", channel + LA_D_CHANNEL_START);
+                const char type = _cmd_str[1];
+                char * comma = strchr(_cmd_str.data() + 1, ',');
+                if (!comma || (type != 'A' && type != 'D')) {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
                 }
-                TUPP_LOG(LOG_INFO, "Name for channel %c%d set to %s",
-                         type, channel, _resp_str.data());
+                char * endptr = nullptr;
+                unsigned long channel = strtoul(comma + 1, &endptr, 10);
+                if (endptr == comma + 1 || *endptr != '\0') {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                if (type == 'A' && channel < LA_A_CHANNEL_COUNT) {
+                    snprintf(_resp_str.data(), _resp_str.size(),
+                             "A%lu\n", channel + LA_A_CHANNEL_START);
+                } else if (type == 'D' && channel < LA_D_CHANNEL_COUNT) {
+                    snprintf(_resp_str.data(), _resp_str.size(),
+                             "D%lu\n", channel + LA_D_CHANNEL_START);
+                } else {
+                    strcpy(_resp_str.data(), "!1\n");
+                }
                 break;
             }
 
             // a: Report analog scale and offset in microvolts
-            // Format: axx -> Reply: <uV per LSB>x<offset in uV>
+            // Format: a<ch>\n -> Reply: <uV per LSB>,<offset in uV>\n
             case 'a': {
-                int channel = atoi(_cmd_str.data() + 1);
-                if (channel >= 0) {
-                    // 3.3 V / 4096 (12-bit ADC) = 805.66 uV per LSB, 0 V offset
-                    sprintf(_resp_str.data(), "806x0");
-                    TUPP_LOG(LOG_INFO, "Analog scale for A%d set", channel);
-                }
-                break;
-            }
-
-            // D: Enable or disable a digital channel
-            // Format: Dxyy (x: 0=disable, 1=enable; yy: channel index)
-            case 'D': {
-                uint8_t ch = atoi(_cmd_str.data() + 2);
-                if (ch >= LA_D_CHANNEL_COUNT) {
-                    send_response = false;
+                char * endptr = nullptr;
+                unsigned long channel = strtoul(_cmd_str.data() + 1, &endptr, 10);
+                if (endptr == _cmd_str.data() + 1 || *endptr != '\0' ||
+                    channel >= LA_A_CHANNEL_COUNT) {
+                    strcpy(_resp_str.data(), "!1\n");
                     break;
                 }
-                if (_cmd_str[1] == '1') {
-                    _capture_config.digital_channels_mask |= (1u << ch);
-                } else {
-                    _capture_config.digital_channels_mask &= ~(1u << ch);
-                }
-                TUPP_LOG(LOG_INFO, "D channel mask: 0x%08X",
-                         _capture_config.digital_channels_mask);
+                // 3.3 V / 4096 (12-bit ADC) = 805.66 uV per LSB, 0 V offset
+                snprintf(_resp_str.data(), _resp_str.size(), "%d,%d\n", 806, 0);
                 break;
             }
 
-            // A: Enable or disable an analog channel
-            // Format: Axyy (x: 0=disable, 1=enable; yy: channel index)
-            case 'A': {
-                uint8_t ch = atoi(_cmd_str.data() + 2);
-                if (ch >= LA_A_CHANNEL_COUNT) {
-                    send_response = false;
-                    break;
-                }
-                if (_cmd_str[1] == '1') {
-                    _capture_config.analog_channels_mask |= (1u << ch);
-                } else {
-                    _capture_config.analog_channels_mask &= ~(1u << ch);
-                }
-                TUPP_LOG(LOG_INFO, "A channel mask: 0x%02X",
-                         _capture_config.analog_channels_mask);
-                break;
-            }
-
-            // R: Set sample rate in Hz (Format: R<rate>)
-            case 'R': {
-                uint32_t rate = atol(_cmd_str.data() + 1);
-                _capture.set_sample_rate(&_capture_config, rate);
-                if (rate != _capture_config.sample_rate) {
-                    sprintf(_resp_str.data(), "*%lu", _capture_config.sample_rate);
-                    TUPP_LOG(LOG_INFO, "Sample rate response: %s", _resp_str.data());
-                } else {
-                    TUPP_LOG(LOG_INFO, "Sample rate set to: %d Hz", rate);
-                }
-                break;
-            }
-
-            // L: Set post-trigger sample limit (Format: L<#samples>)
-            case 'L': {
-                uint32_t limit = atol(_cmd_str.data() + 1);
-                _capture_config.post_trigger_samples = limit;
-                TUPP_LOG(LOG_INFO, "Sample limit set to: %d", limit);
-                break;
-            }
-
-            // p: Set pre-trigger sample count (Format: p<#samples>)
-            case 'p': {
-                uint32_t count = atol(_cmd_str.data() + 1);
-                _capture_config.pre_trigger_samples = count;
-                TUPP_LOG(LOG_INFO, "Pre-trigger samples set to: %d", count);
-                break;
-            }
-
-            // t: Configure a hardware trigger condition
-            // Format: tvxx (v: 0=LOW, 1=HIGH, 2=RISING, 3=FALLING, 4=EDGE; xx: channel index)
-            case 't': {
-                uint8_t channel = atoi(_cmd_str.data() + 2);
-                if (channel >= LA_D_CHANNEL_COUNT || _trigger_stage >= LA_D_CHANNEL_COUNT) {
-                    TUPP_LOG(LOG_ERROR, "Invalid trigger index %d or stage %d",
-                             channel, _trigger_stage);
-                    send_response = false;
-                    break;
-                }
-                switch (_cmd_str[1]) {
-                    case '0': {
-                        TUPP_LOG(LOG_INFO, "Setting Trigger LOW for channel %d at stage %d",
-                                 channel, _trigger_stage);
-                        _capture_config.trigger_stages[_trigger_stage].set(
-                            LEVEL_LOW, channel + LA_D_CHANNEL_START);
-                        break;
-                    }
-                    case '1': {
-                        TUPP_LOG(LOG_INFO, "Setting Trigger HIGH for channel %d at stage %d",
-                                 channel, _trigger_stage);
-                        _capture_config.trigger_stages[_trigger_stage].set(
-                            LEVEL_HIGH, channel + LA_D_CHANNEL_START);
-                        break;
-                    }
-                    case '2': {
-                        if (_capture_config.trigger_stages[_trigger_stage].is_set()) {
-                            _trigger_stage++;
-                        }
-                        if (_trigger_stage < LA_D_CHANNEL_COUNT) {
-                            TUPP_LOG(LOG_INFO, "Setting Trigger RISING for channel %d at stage %d",
-                                     channel, _trigger_stage);
-                            _capture_config.trigger_stages[_trigger_stage++].set(
-                                RISING, channel + LA_D_CHANNEL_START);
-                        }
-                        break;
-                    }
-                    case '3': {
-                        if (_capture_config.trigger_stages[_trigger_stage].is_set()) {
-                            _trigger_stage++;
-                        }
-                        if (_trigger_stage < LA_D_CHANNEL_COUNT) {
-                            TUPP_LOG(LOG_INFO, "Setting Trigger FALLING for channel %d at stage %d",
-                                     channel, _trigger_stage);
-                            _capture_config.trigger_stages[_trigger_stage++].set(
-                                FALLING, channel + LA_D_CHANNEL_START);
-                        }
-                        break;
-                    }
-                    case '4': {
-                        if (_capture_config.trigger_stages[_trigger_stage].is_set()) {
-                            _trigger_stage++;
-                        }
-                        if (_trigger_stage < LA_D_CHANNEL_COUNT) {
-                            TUPP_LOG(LOG_INFO, "Setting Trigger EDGE for channel %d at stage %d",
-                            channel, _trigger_stage);
-                            _capture_config.trigger_stages[_trigger_stage++].set(
-                            EDGE, channel + LA_D_CHANNEL_START);
-                        }
-                        break;
-                    }
-                    default: {
-                        TUPP_LOG(LOG_ERROR, "Unsupported trigger type %c", _cmd_str[1]);
-                    }
-                }
-                break;
-            }
-
-            // M: Query dynamic limits for active channel masks
-            // Format: M<a_mask_hex>,<d_mask_hex>
-            case 'M': {
-                char *comma = strchr(_cmd_str.data() + 1, ',');
+            // m: Query dynamic limits for active channel masks
+            // Format: m<a_mask_hex>,<d_mask_hex>\n
+            // Reply:  <min_r>,<max_stream>,<max_bulk>,<max_samples>\n
+            case 'm': {
+                char * comma = strchr(_cmd_str.data() + 1, ',');
                 if (!comma) {
-                    TUPP_LOG(LOG_ERROR, "Invalid M command: %s", _cmd_str.data());
-                    send_response = false;
+                    TUPP_LOG(LOG_ERROR, "Invalid m command: %s", _cmd_str.data());
+                    strcpy(_resp_str.data(), "!1\n");
                     break;
                 }
                 *comma = '\0';
-                uint32_t a_mask = strtoul(_cmd_str.data() + 1, nullptr, 16);
-                uint32_t d_mask = strtoul(comma + 1, nullptr, 16);
+                char * end_a = nullptr;
+                char * end_d = nullptr;
+                uint32_t a_mask = strtoul(_cmd_str.data() + 1, &end_a, 16);
+                uint32_t d_mask = strtoul(comma + 1, &end_d, 16);
+
+                if (end_a == _cmd_str.data() + 1 || *end_a != '\0' ||
+                    end_d == comma + 1 || *end_d != '\0') {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
 
                 uint64_t min_r = 0, max_stream = 0, max_bulk = 0, max_samples = 0;
                 _capture.get_limits(static_cast<uint8_t>(a_mask), d_mask,
                                     min_r, max_stream, max_bulk, max_samples);
 
-                sprintf(_resp_str.data(), "*%lu,%lu,%lu,%lu",
-                        static_cast<unsigned long>(min_r),
-                        static_cast<unsigned long>(max_stream),
-                        static_cast<unsigned long>(max_bulk),
-                        static_cast<unsigned long>(max_samples));
-                TUPP_LOG(LOG_INFO, "Limits (A=0x%x, D=0x%x) -> %s",
-                         static_cast<unsigned int>(a_mask),
-                         static_cast<unsigned int>(d_mask),
-                         _resp_str.data());
+                snprintf(_resp_str.data(), _resp_str.size(),
+                         "%lu,%lu,%lu,%lu\n",
+                         static_cast<unsigned long>(min_r),
+                         static_cast<unsigned long>(max_stream),
+                         static_cast<unsigned long>(max_bulk),
+                         static_cast<unsigned long>(max_samples));
+                break;
+            }
+
+            // r: Query base sample rate by index
+            // Format: r<idx>\n -> Reply: <rate_hz>\n or 0\n (end of list)
+            case 'r': {
+                char * endptr = nullptr;
+                size_t idx = strtoul(_cmd_str.data() + 1, &endptr, 10);
+                if (endptr == _cmd_str.data() + 1 || *endptr != '\0') {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                uint64_t rate = _capture.get_base_samplerate(idx);
+                snprintf(_resp_str.data(), _resp_str.size(),
+                         "%lu\n", static_cast<unsigned long>(rate));
+                break;
+            }
+
+            // D: Set digital channel bitmask (hex)
+            // Format: D<mask_hex>\n -> Reply: *\n or !1\n
+            case 'D': {
+                char * endptr = nullptr;
+                uint32_t mask = strtoul(_cmd_str.data() + 1, &endptr, 16);
+                constexpr uint32_t valid_mask = (LA_D_CHANNEL_COUNT >= 32)
+                    ? 0xFFFFFFFFu
+                    : ((1u << LA_D_CHANNEL_COUNT) - 1u);
+
+                if (endptr == _cmd_str.data() + 1 || *endptr != '\0' ||
+                    (mask & ~valid_mask) != 0) {
+                    TUPP_LOG(LOG_ERROR, "Invalid digital mask: %s", _cmd_str.data());
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                _capture_config.digital_channels_mask = mask;
+                TUPP_LOG(LOG_INFO, "Digital mask set to: 0x%x", mask);
+                break;
+            }
+
+            // A: Set analog channel bitmask (hex)
+            // Format: A<mask_hex>\n -> Reply: *\n or !1\n
+            case 'A': {
+                char * endptr = nullptr;
+                uint32_t mask = strtoul(_cmd_str.data() + 1, &endptr, 16);
+                constexpr uint32_t valid_mask = (LA_A_CHANNEL_COUNT >= 32)
+                    ? 0xFFFFFFFFu
+                    : ((1u << LA_A_CHANNEL_COUNT) - 1u);
+
+                if (endptr == _cmd_str.data() + 1 || *endptr != '\0' ||
+                    (mask & ~valid_mask) != 0) {
+                    TUPP_LOG(LOG_ERROR, "Invalid analog mask: %s", _cmd_str.data());
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                _capture_config.analog_channels_mask = static_cast<uint8_t>(mask);
+                TUPP_LOG(LOG_INFO, "Analog mask set to: 0x%x", mask);
+                break;
+            }
+
+            // R: Set sample rate in Hz
+            // Format: R<rate>\n -> Reply: <actual_rate>\n
+            case 'R': {
+                char * endptr = nullptr;
+                uint32_t rate = strtoul(_cmd_str.data() + 1, &endptr, 10);
+                if (endptr == _cmd_str.data() + 1 || *endptr != '\0' || rate == 0) {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                _capture.set_sample_rate(&_capture_config, rate);
+                snprintf(_resp_str.data(), _resp_str.size(),
+                         "%lu\n", static_cast<unsigned long>(_capture_config.sample_rate));
+                TUPP_LOG(LOG_INFO, "Sample rate requested: %u, actual: %u Hz",
+                         static_cast<unsigned long>(rate),
+                         static_cast<unsigned long>(_capture_config.sample_rate));
+                break;
+            }
+
+            // L: Set post-trigger sample limit
+            // Format: L<#samples>\n -> Reply: *\n
+            case 'L': {
+                char * endptr = nullptr;
+                uint32_t limit = strtoul(_cmd_str.data() + 1, &endptr, 10);
+                if (endptr == _cmd_str.data() + 1 || *endptr != '\0') {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                _capture_config.post_trigger_samples = limit;
+                TUPP_LOG(LOG_INFO, "Sample limit set to: %u",
+                         static_cast<unsigned long>(limit));
+                break;
+            }
+
+            // P: Set pre-trigger sample count
+            // Format: P<#samples>\n -> Reply: *\n
+            case 'P': {
+                char * endptr = nullptr;
+                uint32_t count = strtoul(_cmd_str.data() + 1, &endptr, 10);
+                if (endptr == _cmd_str.data() + 1 || *endptr != '\0') {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                _capture_config.pre_trigger_samples = count;
+                TUPP_LOG(LOG_INFO, "Pre-trigger samples set to: %u",
+                         static_cast<unsigned long>(count));
+                break;
+            }
+
+            // T: Configure a hardware trigger condition
+            // Format: T<type>,<ch>\n
+            //   type: 0=LOW, 1=HIGH, 2=RISING, 3=FALLING, 4=EDGE
+            //   ch:   digital channel index
+            case 'T': {
+                char * comma = strchr(_cmd_str.data() + 1, ',');
+                if (!comma) {
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                *comma = '\0';
+                char * end_type = nullptr;
+                char * end_ch   = nullptr;
+                const unsigned long trig_type = strtoul(_cmd_str.data() + 1, &end_type, 10);
+                const unsigned long channel   = strtoul(comma + 1, &end_ch, 10);
+
+                if (end_type == _cmd_str.data() + 1 || *end_type != '\0' ||
+                    end_ch == comma + 1 || *end_ch != '\0' ||
+                    channel >= LA_D_CHANNEL_COUNT || _trigger_stage >= LA_D_CHANNEL_COUNT) {
+                    TUPP_LOG(LOG_ERROR, "Invalid trigger params: ch=%u stage=%u",
+                             channel, _trigger_stage);
+                    strcpy(_resp_str.data(), "!1\n");
+                    break;
+                }
+                switch (trig_type) {
+                    case 0:
+                        TUPP_LOG(LOG_INFO, "Trigger LOW ch %u stage %u", channel, _trigger_stage);
+                        _capture_config.trigger_stages[_trigger_stage].set(
+                            LEVEL_LOW, channel + LA_D_CHANNEL_START);
+                        break;
+                    case 1:
+                        TUPP_LOG(LOG_INFO, "Trigger HIGH ch %u stage %u", channel, _trigger_stage);
+                        _capture_config.trigger_stages[_trigger_stage].set(
+                            LEVEL_HIGH, channel + LA_D_CHANNEL_START);
+                        break;
+                    case 2:
+                        if (_capture_config.trigger_stages[_trigger_stage].is_set()) {
+                            _trigger_stage++;
+                        }
+                        if (_trigger_stage < LA_D_CHANNEL_COUNT) {
+                            TUPP_LOG(LOG_INFO, "Trigger RISING ch %u stage %u", channel, _trigger_stage);
+                            _capture_config.trigger_stages[_trigger_stage++].set(
+                                RISING, channel + LA_D_CHANNEL_START);
+                        } else {
+                            strcpy(_resp_str.data(), "!1\n");
+                        }
+                        break;
+                    case 3:
+                        if (_capture_config.trigger_stages[_trigger_stage].is_set()) {
+                            _trigger_stage++;
+                        }
+                        if (_trigger_stage < LA_D_CHANNEL_COUNT) {
+                            TUPP_LOG(LOG_INFO, "Trigger FALLING ch %u stage %u", channel, _trigger_stage);
+                            _capture_config.trigger_stages[_trigger_stage++].set(
+                                FALLING, channel + LA_D_CHANNEL_START);
+                        } else {
+                            strcpy(_resp_str.data(), "!1\n");
+                        }
+                        break;
+                    case 4:
+                        if (_capture_config.trigger_stages[_trigger_stage].is_set()) {
+                            _trigger_stage++;
+                        }
+                        if (_trigger_stage < LA_D_CHANNEL_COUNT) {
+                            TUPP_LOG(LOG_INFO, "Trigger EDGE ch %u stage %u", channel, _trigger_stage);
+                            _capture_config.trigger_stages[_trigger_stage++].set(
+                                EDGE, channel + LA_D_CHANNEL_START);
+                        } else {
+                            strcpy(_resp_str.data(), "!1\n");
+                        }
+                        break;
+                    default:
+                        TUPP_LOG(LOG_ERROR, "Unsupported trigger type %u", trig_type);
+                        strcpy(_resp_str.data(), "!1\n");
+                        break;
+                }
                 break;
             }
 
@@ -289,6 +373,7 @@ LA_protocol::LA_protocol(usb_la_device & usb) : task("LA PROTOCOL"), _usb(usb) {
                 _capture_config.digital_channels_base = LA_D_CHANNEL_START;
                 _capture_config.analog_channel_base   = LA_A_CHANNEL_START;
                 _total_bytes_sent = 0;
+
                 if (_capture.start(&_capture_config)) {
                     while (_capture.is_active()) {
                         sleep_ms(5);
@@ -308,26 +393,31 @@ LA_protocol::LA_protocol(usb_la_device & usb) : task("LA PROTOCOL"), _usb(usb) {
                     // Give the host driver a brief window to drain the final USB packet
                     task::sleep_ms(50);
                     if (_capture.has_overflow()) {
-                        _usb.write_response("!");
+                        _usb.write_response("!\n");
                     } else {
-                        sprintf(_resp_str.data(), "$%u+",_total_bytes_sent);
+                        snprintf(_resp_str.data(), _resp_str.size(),
+                                 "$%u+\n", _total_bytes_sent);
                         TUPP_LOG(LOG_INFO, "Sending final byte count '%s'", _resp_str.data());
                         _usb.write_response(_resp_str.data());
                     }
                     TUPP_LOG(LOG_INFO, "End sampling");
                 } else {
                     TUPP_LOG(LOG_ERROR, "Capture start() failed!");
+                    _usb.write_response("!1\n");
                 }
                 reset();
                 break;
             }
+
             default: {
                 TUPP_LOG(LOG_ERROR, "Unsupported command: %s", _cmd_str.data());
-                send_response = false;
+                strcpy(_resp_str.data(), "!1\n");
                 break;
             }
         }
+
         if (send_response) {
+            TUPP_LOG(LOG_INFO, "%s response: %s", _cmd_str.data(), _resp_str.data());
             _usb.write_response(_resp_str.data());
         }
     }

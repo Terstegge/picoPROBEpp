@@ -2,19 +2,19 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andreas Terstegge
 //
-// This file is part of picoprobe++
-// A CMSIS-DAP v2 firmware for RP2040/RP2350 based debug probes
+// This file is part of picoPULSE++
+// A logic analyzer firmware for RP2040/RP2350 based boards
 ///////////////////////////////////////////////////////////////
-/**
- * @file capture.h
- * @brief High-speed Logic Analyzer and Mixed-Signal capture engine for RP2040.
- *
- * Implements a dual-core capture pipeline using PIO0, the internal 12-bit SAR ADC,
- * and four ping-pong DMA channels. Supports continuous RLE-compressed streaming
- * up to 15 MHz, high-speed burst capture up to 200 MHz with hardware triggers,
- * and 4-channel 12-bit analog / mixed-signal acquisition using a zero-overhead
- * buffer overlay.
- */
+
+/// @file capture.h
+/// @brief High-speed Logic Analyzer and Mixed-Signal capture engine for RP2040.
+///
+/// Implements a dual-core capture pipeline using PIO0, the internal 12-bit
+/// SAR ADC, and four ping-pong DMA channels. Supports continuous RLE-compressed
+/// streaming up to 15 MHz, high-speed burst capture up to 200 MHz with hardware
+/// triggers, and 4-channel 12-bit analog / mixed-signal acquisition using a
+/// zero-overhead buffer overlay.
+
 #ifndef CAPTURE_H
 #define CAPTURE_H
 
@@ -83,6 +83,8 @@ public:
     void get_limits(uint8_t a_mask, uint32_t d_mask,
                     uint64_t & min_rate, uint64_t & max_stream_rate,
                     uint64_t & max_bulk_rate, uint64_t & max_bulk_samples) const;
+
+    uint32_t get_base_samplerate(size_t index) const;
 
 private:
     enum capture_status_t {

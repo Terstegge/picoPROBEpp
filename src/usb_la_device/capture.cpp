@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: MIT
 // SPDX-FileCopyrightText: 2026 Andreas Terstegge
 //
-// This file is part of picoprobe++
-// A CMSIS-DAP v2 firmware for RP2040/RP2350 based debug probes
+// This file is part of picoPULSE++
+// A logic analyzer firmware for RP2040/RP2350 based boards
 ///////////////////////////////////////////////////////////////
 /**
  * @file capture.cpp
- * @brief Implementation of the dual-core Logic Analyzer and Mixed-Signal capture engine.
+ * @brief Implementation of the dual-core Logic Analyzer and
+ *        Mixed-Signal capture engine.
  */
 #include "capture.h"
 #include "capture.pio.h"
@@ -167,6 +168,23 @@ void capture::get_limits(uint8_t a_mask, uint32_t d_mask,
 
         max_bulk_samples = (2ULL * SAMPLE_BUFFER_SIZE) / sample_size;
     }
+}
+
+uint32_t capture::get_base_samplerate(size_t index) const {
+    static constexpr uint32_t base_rates[] = {
+        /* --- Streaming-Bereich (5 kHz bis 15 MHz) --- */
+        5000, 10000, 20000, 25000, 40000, 50000,
+        66666, // 200 kHz / 3 (Max bei 3 ADC-Kanälen)
+        80000, 100000, 125000, 200000, 250000, 400000, 500000, 800000,
+        1000000, 2000000, 4000000, 5000000, 8000000, 10000000, 12500000, 15000000,
+        /* --- High-Speed Burst-Bereich (> 15 MHz bis 200 MHz) --- */
+        20000000, 25000000, 40000000, 50000000, 100000000, 200000000
+    };
+
+    if (index < std::size(base_rates)) {
+        return base_rates[index];
+    }
+    return 0; // Ende der Liste
 }
 
 void capture::set_sample_rate(capture_config_t * c, uint32_t rate) const {
