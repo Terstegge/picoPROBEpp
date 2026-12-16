@@ -7,6 +7,7 @@
 ///////////////////////////////////////////////////////////////
 
 #include <algorithm>
+#include <algorithm>
 #include "usb_log.h"
 #include "usb_uart_device.h"
 using namespace CDC;

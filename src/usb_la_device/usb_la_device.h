@@ -42,7 +42,7 @@ public:
     /// @return The received ASCII character
     char getc();
 
-    /// @brief Return the number of available chrarters to
+    /// @brief Return the number of available characters to
     /// be received. Use getc() to actually get those.
     /// @return Number of available characters.
     uint16_t available() const;
@@ -71,6 +71,9 @@ public:
                 || (_ep_data_in->is_active());
     }
 
+    /// @brief Report DCD and DSR status lines to the host.
+    void set_dcd_dtr(bool dcd, bool dsr);
+
     /// @brief Read-only versions of USB descriptors
     const usb_interface_association &   interface_association;
     const usb_interface &   interface_control;
@@ -80,8 +83,11 @@ public:
     [[noreturn]] void run() override;
 
 private:
+    /// @brief Thread-safe blocking USB bulk IN transfer
+    void _send_blocking(const uint8_t * data, size_t len) const;
 
     // Standard CDC-ACM descriptor tree
+    usb_device_controller &     _controller;
     usb_configuration &         _configuration;
     usb_interface_association   _assoc        {_configuration};
     usb_interface               _if_ctrl      {_assoc};
@@ -96,12 +102,12 @@ private:
     usb_endpoint *  _ep_data_in   {nullptr};
     usb_endpoint *  _ep_data_out  {nullptr};
 
-    // Line Coding Dummy object
     CDC::line_coding_t _line_coding;
+    CDC::notif_serial_state_t _serial_state {};
 
     // Small FIFO for the received characters from the host
     fifo<uint8_t, 128> _rx_fifo;
-    // USB output buffer, used when data ist sent to the host
+    // USB output buffer, used when data is received from the host
     uint8_t _buffer_out[TUPP_DEFAULT_PAKET_SIZE] {};
 
     // Data struct to be used with the FIFO below. One entry
@@ -116,8 +122,9 @@ private:
     fifo<la_block_t, 4> _transmit_queue;
 
     // Semaphores for synchronizing RX/TX activities
-    semaphore _rx_sem {0};
-    semaphore _tx_sem {0};
+    semaphore _rx_sem                 {0};
+    semaphore _tx_sem                 {0};
+    mutable semaphore _ep_in_free_sem {1};
 };
 
 #endif // USB_LA_DEVICE_H

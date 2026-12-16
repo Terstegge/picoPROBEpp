@@ -101,7 +101,8 @@ LA_protocol::LA_protocol(usb_la_device & usb)
             case 'v': {
                 snprintf(_resp_str.data(), _resp_str.size(),
                          "%s,%s,%s,%s\n",
-                         "FH Aachen", "picoPULSE++ (RP2040)", "0.1", _serial);
+                         "FH Aachen", "picoPULSE++ (RP2040)", "0.1",
+                         _serial ? _serial : "0000");
                 break;
             }
 
@@ -151,19 +152,18 @@ LA_protocol::LA_protocol(usb_la_device & usb)
             // Format: m<a_mask_hex>,<d_mask_hex>\n
             // Reply:  <min_r>,<max_stream>,<max_bulk>,<max_samples>\n
             case 'm': {
-                char * comma = strchr(_cmd_str.data() + 1, ',');
+                const char * comma = strchr(_cmd_str.data() + 1, ',');
                 if (!comma) {
                     TUPP_LOG(LOG_ERROR, "Invalid m command: %s", _cmd_str.data());
                     strcpy(_resp_str.data(), "!1\n");
                     break;
                 }
-                *comma = '\0';
                 char * end_a = nullptr;
                 char * end_d = nullptr;
                 uint32_t a_mask = strtoul(_cmd_str.data() + 1, &end_a, 16);
                 uint32_t d_mask = strtoul(comma + 1, &end_d, 16);
 
-                if (end_a == _cmd_str.data() + 1 || *end_a != '\0' ||
+                if (end_a == _cmd_str.data() + 1 || end_a != comma ||
                     end_d == comma + 1 || *end_d != '\0') {
                     strcpy(_resp_str.data(), "!1\n");
                     break;
@@ -250,8 +250,8 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                 snprintf(_resp_str.data(), _resp_str.size(),
                          "%lu\n", static_cast<unsigned long>(_capture_config.sample_rate));
                 TUPP_LOG(LOG_INFO, "Sample rate requested: %u, actual: %u Hz",
-                         static_cast<unsigned long>(rate),
-                         static_cast<unsigned long>(_capture_config.sample_rate));
+                         static_cast<unsigned int>(rate),
+                         static_cast<unsigned int>(_capture_config.sample_rate));
                 break;
             }
 
@@ -266,7 +266,7 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                 }
                 _capture_config.post_trigger_samples = limit;
                 TUPP_LOG(LOG_INFO, "Sample limit set to: %u",
-                         static_cast<unsigned long>(limit));
+                         static_cast<unsigned int>(limit));
                 break;
             }
 
@@ -281,7 +281,7 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                 }
                 _capture_config.pre_trigger_samples = count;
                 TUPP_LOG(LOG_INFO, "Pre-trigger samples set to: %u",
-                         static_cast<unsigned long>(count));
+                         static_cast<unsigned int>(count));
                 break;
             }
 
@@ -290,33 +290,35 @@ LA_protocol::LA_protocol(usb_la_device & usb)
             //   type: 0=LOW, 1=HIGH, 2=RISING, 3=FALLING, 4=EDGE
             //   ch:   digital channel index
             case 'T': {
-                char * comma = strchr(_cmd_str.data() + 1, ',');
+                const char * comma = strchr(_cmd_str.data() + 1, ',');
                 if (!comma) {
                     strcpy(_resp_str.data(), "!1\n");
                     break;
                 }
-                *comma = '\0';
                 char * end_type = nullptr;
                 char * end_ch   = nullptr;
-                const unsigned long trig_type = strtoul(_cmd_str.data() + 1, &end_type, 10);
-                const unsigned long channel   = strtoul(comma + 1, &end_ch, 10);
+                unsigned long trig_type = strtoul(_cmd_str.data() + 1, &end_type, 10);
+                unsigned long channel   = strtoul(comma + 1, &end_ch, 10);
 
-                if (end_type == _cmd_str.data() + 1 || *end_type != '\0' ||
+                if (end_type == _cmd_str.data() + 1 || end_type != comma ||
                     end_ch == comma + 1 || *end_ch != '\0' ||
                     channel >= LA_D_CHANNEL_COUNT || _trigger_stage >= LA_D_CHANNEL_COUNT) {
                     TUPP_LOG(LOG_ERROR, "Invalid trigger params: ch=%u stage=%u",
-                             channel, _trigger_stage);
+                             static_cast<unsigned int>(channel), _trigger_stage);
                     strcpy(_resp_str.data(), "!1\n");
                     break;
                 }
+
                 switch (trig_type) {
                     case 0:
-                        TUPP_LOG(LOG_INFO, "Trigger LOW ch %u stage %u", channel, _trigger_stage);
+                        TUPP_LOG(LOG_INFO, "Trigger LOW ch %u stage %u",
+                                 static_cast<unsigned int>(channel), _trigger_stage);
                         _capture_config.trigger_stages[_trigger_stage].set(
                             LEVEL_LOW, channel + LA_D_CHANNEL_START);
                         break;
                     case 1:
-                        TUPP_LOG(LOG_INFO, "Trigger HIGH ch %u stage %u", channel, _trigger_stage);
+                        TUPP_LOG(LOG_INFO, "Trigger HIGH ch %u stage %u",
+                                 static_cast<unsigned int>(channel), _trigger_stage);
                         _capture_config.trigger_stages[_trigger_stage].set(
                             LEVEL_HIGH, channel + LA_D_CHANNEL_START);
                         break;
@@ -325,7 +327,8 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                             _trigger_stage++;
                         }
                         if (_trigger_stage < LA_D_CHANNEL_COUNT) {
-                            TUPP_LOG(LOG_INFO, "Trigger RISING ch %u stage %u", channel, _trigger_stage);
+                            TUPP_LOG(LOG_INFO, "Trigger RISING ch %u stage %u",
+                                     static_cast<unsigned int>(channel), _trigger_stage);
                             _capture_config.trigger_stages[_trigger_stage++].set(
                                 RISING, channel + LA_D_CHANNEL_START);
                         } else {
@@ -337,7 +340,8 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                             _trigger_stage++;
                         }
                         if (_trigger_stage < LA_D_CHANNEL_COUNT) {
-                            TUPP_LOG(LOG_INFO, "Trigger FALLING ch %u stage %u", channel, _trigger_stage);
+                            TUPP_LOG(LOG_INFO, "Trigger FALLING ch %u stage %u",
+                                     static_cast<unsigned int>(channel), _trigger_stage);
                             _capture_config.trigger_stages[_trigger_stage++].set(
                                 FALLING, channel + LA_D_CHANNEL_START);
                         } else {
@@ -349,7 +353,8 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                             _trigger_stage++;
                         }
                         if (_trigger_stage < LA_D_CHANNEL_COUNT) {
-                            TUPP_LOG(LOG_INFO, "Trigger EDGE ch %u stage %u", channel, _trigger_stage);
+                            TUPP_LOG(LOG_INFO, "Trigger EDGE ch %u stage %u",
+                                     static_cast<unsigned int>(channel), _trigger_stage);
                             _capture_config.trigger_stages[_trigger_stage++].set(
                                 EDGE, channel + LA_D_CHANNEL_START);
                         } else {
@@ -357,7 +362,8 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                         }
                         break;
                     default:
-                        TUPP_LOG(LOG_ERROR, "Unsupported trigger type %u", trig_type);
+                        TUPP_LOG(LOG_ERROR, "Unsupported trigger type %u",
+                                 static_cast<unsigned int>(trig_type));
                         strcpy(_resp_str.data(), "!1\n");
                         break;
                 }
@@ -396,8 +402,8 @@ LA_protocol::LA_protocol(usb_la_device & usb)
                         _usb.write_response("!\n");
                     } else {
                         snprintf(_resp_str.data(), _resp_str.size(),
-                                 "$%u+\n", _total_bytes_sent);
-                        TUPP_LOG(LOG_INFO, "Sending final byte count '%s'", _resp_str.data());
+                                 "$%u+\n", static_cast<unsigned int>(_total_bytes_sent));
+                        TUPP_LOG(LOG_INFO, "Sending final byte count %s", _resp_str.data());
                         _usb.write_response(_resp_str.data());
                     }
                     TUPP_LOG(LOG_INFO, "End sampling");

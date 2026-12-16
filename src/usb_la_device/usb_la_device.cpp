@@ -23,6 +23,7 @@ usb_la_device::usb_la_device(usb_device_controller & controller,
     , interface_association(_assoc)
     , interface_control(_if_ctrl)
     , interface_data(_if_data)
+    , _controller(controller)
     , _configuration(configuration)
 {
     TUPP_LOG(LOG_DEBUG, "usb_la_device() @%x", this);
@@ -30,11 +31,12 @@ usb_la_device::usb_la_device(usb_device_controller & controller,
     _assoc.set_bFunctionClass      (IF_CLASS_CDC);
     _assoc.set_bFunctionSubClass   (IF_SUBCLASS_ABSTRACT_CONTROL_MODEL);
     _assoc.set_bFunctionProtocol   (IF_PROTOCOL_NONE);
+    _assoc.set_FunctionName        ("picoPULSE++ Logic Analyzer");
 
     _if_ctrl.set_bInterfaceClass   (IF_CLASS_CDC);
     _if_ctrl.set_bInterfaceSubClass(IF_SUBCLASS_ABSTRACT_CONTROL_MODEL);
     _if_ctrl.set_bInterfaceProtocol(IF_PROTOCOL_NONE);
-    _if_ctrl.set_InterfaceName     ("CDC-ACM LA Control");
+    _if_ctrl.set_InterfaceName     ("CDC-ACM picoPULSE++");
 
     _if_data.set_bInterfaceClass   (IF_CLASS_CDC_DATA);
     _if_data.set_bInterfaceProtocol(IF_PROTOCOL_NONE);
@@ -63,6 +65,11 @@ usb_la_device::usb_la_device(usb_device_controller & controller,
 
     // Trigger a transfer to receive the first data items from the host
     _ep_data_out->start_transfer(_buffer_out, _ep_data_out->descriptor.wMaxPacketSize);
+
+    // IN-handler: Signal semaphore when transfer has completed
+    _ep_data_in->data_handler = [&](uint8_t *, uint16_t) {
+        _ep_in_free_sem.signal();
+    };
 
     // OUT-handler: Copy incoming data to the RX FIFO and trigger a new transfer
     _ep_data_out->data_handler = [&](const uint8_t *buf, const uint16_t len) {
@@ -104,8 +111,9 @@ usb_la_device::usb_la_device(usb_device_controller & controller,
 char usb_la_device::getc() {
     TUPP_LOG(LOG_DEBUG, "getc()");
     uint8_t c = 0;
-    _rx_sem.wait();
-    _rx_fifo.get(c);
+    while (!_rx_fifo.get(c)) {
+        _rx_sem.wait();
+    }
     return static_cast<char>(c);
 }
 
@@ -114,23 +122,32 @@ uint16_t usb_la_device::available() const {
     return _rx_fifo.available_get();
 }
 
+void usb_la_device::_send_blocking(const uint8_t * data, const size_t len) const {
+    _ep_in_free_sem.wait();
+    _controller.enter_critical();
+    _ep_data_in->start_transfer(const_cast<uint8_t *>(data), len);
+    _controller.leave_critical();
+}
+
 void usb_la_device::write_response(const char * str) const {
     TUPP_LOG(LOG_DEBUG, "write_response(\"%s\")", str);
-    if (!str || *str == 0) return;
-    while (_ep_data_in->is_active()) yield();
-    _ep_data_in->start_transfer((uint8_t *)str, strlen(str));
+    if (!str || *str == '\0') return;
+    _send_blocking(reinterpret_cast<const uint8_t *>(str), strlen(str));
 }
 
 void usb_la_device::write_response(const char c) const {
     TUPP_LOG(LOG_DEBUG, "write_response('%c')", c);
+    _ep_in_free_sem.wait();
     static char buf[2];
     buf[0] = c;
-    buf[1] = 0;
-    write_response(buf);
+    buf[1] = '\0';
+    _controller.enter_critical();
+    _ep_data_in->start_transfer(reinterpret_cast<uint8_t *>(buf), 1);
+    _controller.leave_critical();
 }
 
 bool usb_la_device::queue_block(uint8_t* data, const size_t len) {
-    TUPP_LOG(LOG_DEBUG, "queue_block()", this);
+    TUPP_LOG(LOG_DEBUG, "queue_block(len: %u)", len);
     const la_block_t block = {data, len};
     const bool success = _transmit_queue.put(block);
     if (success) {
@@ -139,18 +156,31 @@ bool usb_la_device::queue_block(uint8_t* data, const size_t len) {
     return success;
 }
 
+void usb_la_device::set_dcd_dtr(const bool dcd, const bool dsr) {
+    TUPP_LOG(LOG_DEBUG, "set_dcd_dtr(%d, %d)", dcd, dsr);
+    while (true) {
+        _controller.enter_critical();
+        if (!_ep_ctrl_in->is_active()) {
+            _serial_state.wIndex = _if_ctrl.descriptor.bInterfaceNumber;
+            _serial_state.bmUartState.bRxCarrier_DCD = dcd;
+            _serial_state.bmUartState.bTxCarrier_DSR = dsr;
+            _ep_ctrl_in->start_transfer(reinterpret_cast<uint8_t *>(&_serial_state),
+                                        sizeof(_serial_state));
+            _controller.leave_critical();
+            break;
+        }
+        _controller.leave_critical();
+        sleep_ms(50);
+    }
+}
+
 [[noreturn]] void usb_la_device::run() {
     la_block_t current_block;
     while (true) {
         // Sleep until a sample block is queued
         _tx_sem.wait();
-
-        if (_transmit_queue.get(current_block)) {
-            // Wait until previous USB transfer has finished
-            while (_ep_data_in->is_active()) {
-                yield();
-            }
-            _ep_data_in->start_transfer(current_block.data, current_block.len);
+        while (_transmit_queue.get(current_block)) {
+            _send_blocking(current_block.data, current_block.len);
         }
     }
 }
